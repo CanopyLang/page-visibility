@@ -1,0 +1,365 @@
+effect module PageVisibility where { command = MyCmd, subscription = MySub } exposing
+    ( Visibility(..)
+    , onChange
+    , onVisible
+    , onHidden
+    , getVisibility
+    , isVisible
+    , MySub(..)
+    , MyCmd(..)
+    , subMap
+    , cmdMap
+    , visibilityFromString
+    , visibilityToString
+    )
+
+
+{-| Page Visibility API wrapper for detecting when the page is visible or hidden.
+
+The Page Visibility API tells you when a user has navigated away from your page
+(switched tabs, minimized the browser, switched to another app on mobile).
+Use this to pause expensive operations when the user is not viewing the page.
+
+
+# Visibility
+
+@docs Visibility
+
+
+# Subscriptions
+
+@docs onChange, onVisible, onHidden
+
+
+# Tasks
+
+@docs getVisibility, isVisible
+
+-}
+
+
+foreign import javascript "external/page-visibility.js" as PageVisibilityFFI
+
+import Json.Decode
+import Platform
+import Process
+import Task exposing (Task)
+
+
+
+-- TYPES
+
+
+{-| The visibility state of the page.
+
+Maps to the two values of `document.visibilityState`:
+
+  - `Visible` -- The page is the foreground tab of a non-minimized window.
+  - `Hidden` -- The page is not visible (background tab, minimized, screen off, etc.).
+
+-}
+type Visibility
+    = Visible
+    | Hidden
+
+
+
+-- SUBSCRIPTIONS
+
+
+{-| Subscribe to visibility changes.
+
+Fires whenever the page transitions between visible and hidden. This
+happens when the user switches tabs, minimizes the browser, navigates
+away, locks the screen, or (on mobile) switches apps.
+
+    subscriptions : Model -> Sub Msg
+    subscriptions _ =
+        PageVisibility.onChange VisibilityChanged
+-}
+onChange : (Visibility -> msg) -> Sub msg
+onChange tagger =
+    subscription (OnChange tagger)
+
+
+{-| Subscribe only when the page becomes visible.
+
+Fires a message (with no data) each time the page transitions to visible.
+Does not fire when the page becomes hidden.
+
+    subscriptions : Model -> Sub Msg
+    subscriptions _ =
+        PageVisibility.onVisible ResumePolling
+-}
+onVisible : msg -> Sub msg
+onVisible msg =
+    subscription (OnVisible msg)
+
+
+{-| Subscribe only when the page becomes hidden.
+
+Fires a message each time the page transitions to hidden.
+
+    subscriptions : Model -> Sub Msg
+    subscriptions _ =
+        PageVisibility.onHidden PausePolling
+-}
+onHidden : msg -> Sub msg
+onHidden msg =
+    subscription (OnHidden msg)
+
+
+
+-- TASKS
+
+
+{-| Get the current visibility state.
+
+Use this to initialize your model with the correct visibility state,
+since the page may have been opened in a background tab.
+
+    init : ( Model, Cmd Msg )
+    init =
+        ( initialModel
+        , PageVisibility.getVisibility
+            |> Task.perform GotVisibility
+        )
+-}
+getVisibility : Task Never Visibility
+getVisibility =
+    PageVisibilityFFI.getVisibilityState
+        |> Task.map parseVisibility
+
+
+{-| Check if the page is currently visible.
+
+Convenience that returns a Bool rather than the full Visibility type.
+
+    PageVisibility.isVisible
+        |> Task.perform GotIsVisible
+-}
+isVisible : Task Never Bool
+isVisible =
+    getVisibility
+        |> Task.map isVisibleHelper
+
+
+isVisibleHelper : Visibility -> Bool
+isVisibleHelper v =
+    case v of
+        Visible ->
+            True
+
+        Hidden ->
+            False
+
+
+
+-- EFFECT MANAGER INTERNALS
+
+
+type MySub msg
+    = OnChange (Visibility -> msg)
+    | OnVisible msg
+    | OnHidden msg
+
+
+type MyCmd msg
+    = NoOp
+
+
+subMap : (a -> b) -> MySub a -> MySub b
+subMap func sub =
+    case sub of
+        OnChange tagger ->
+            OnChange (func << tagger)
+
+        OnVisible msg ->
+            OnVisible (func msg)
+
+        OnHidden msg ->
+            OnHidden (func msg)
+
+
+cmdMap : (a -> b) -> MyCmd a -> MyCmd b
+cmdMap func cmd =
+    case cmd of
+        NoOp ->
+            NoOp
+
+
+
+-- STATE
+
+
+type alias State msg =
+    { handle : Maybe Json.Decode.Value
+    , subs : List (MySub msg)
+    }
+
+
+type SelfMsg
+    = VisibilityChanged String
+
+
+
+-- INIT
+
+
+init : Task Never (State msg)
+init =
+    Task.succeed { handle = Nothing, subs = [] }
+
+
+
+-- ON EFFECTS
+
+
+onEffects : Platform.Router msg SelfMsg -> List (MyCmd msg) -> List (MySub msg) -> State msg -> Task Never (State msg)
+onEffects router cmds subs state =
+    case ( subs, state.handle ) of
+        ( [], Just handle ) ->
+            PageVisibilityFFI.removeVisibilityChangeListener handle
+                |> Task.andThen (\_ -> Task.succeed { handle = Nothing, subs = [] })
+
+        ( [], Nothing ) ->
+            Task.succeed { state | subs = [] }
+
+        ( _ :: _, Just _ ) ->
+            Task.succeed { state | subs = subs }
+
+        ( _ :: _, Nothing ) ->
+            startListening router subs
+
+
+startListening : Platform.Router msg SelfMsg -> List (MySub msg) -> Task Never (State msg)
+startListening router subs =
+    let
+        sendSelf event =
+            Platform.sendToSelf router (decodeSelfEvent event)
+    in
+    PageVisibilityFFI.onVisibilityChange sendSelf
+        |> Task.map (\handle -> { handle = Just handle, subs = subs })
+
+
+decodeSelfEvent : Json.Decode.Value -> SelfMsg
+decodeSelfEvent eventValue =
+    case PageVisibilityFFI.decodeSelfMsg selfMsgDecoder eventValue of
+        Just selfMsg ->
+            selfMsg
+
+        Nothing ->
+            VisibilityChanged "visible"
+
+
+selfMsgDecoder : Json.Decode.Decoder SelfMsg
+selfMsgDecoder =
+    Json.Decode.field "$" Json.Decode.string
+        |> Json.Decode.andThen decodeSelfMsgByType
+
+
+decodeSelfMsgByType : String -> Json.Decode.Decoder SelfMsg
+decodeSelfMsgByType msgType =
+    case msgType of
+        "Change" ->
+            Json.Decode.field "a" Json.Decode.string
+                |> Json.Decode.map VisibilityChanged
+
+        _ ->
+            Json.Decode.fail ("Unknown self message type: " ++ msgType)
+
+
+
+-- SELF MSG
+
+
+onSelfMsg : Platform.Router msg SelfMsg -> SelfMsg -> State msg -> Task Never (State msg)
+onSelfMsg router selfMsg state =
+    case selfMsg of
+        VisibilityChanged stateStr ->
+            let
+                visibility =
+                    parseVisibility stateStr
+            in
+            dispatchToSubscribers router visibility state.subs
+                |> Task.andThen (\_ -> Task.succeed state)
+
+
+dispatchToSubscribers : Platform.Router msg SelfMsg -> Visibility -> List (MySub msg) -> Task Never ()
+dispatchToSubscribers router visibility subs =
+    case subs of
+        [] ->
+            Task.succeed ()
+
+        sub :: rest ->
+            dispatchOne router visibility sub
+                |> Task.andThen (\_ -> dispatchToSubscribers router visibility rest)
+
+
+dispatchOne : Platform.Router msg SelfMsg -> Visibility -> MySub msg -> Task Never ()
+dispatchOne router visibility sub =
+    case sub of
+        OnChange tagger ->
+            Platform.sendToApp router (tagger visibility)
+
+        OnVisible msg ->
+            case visibility of
+                Visible ->
+                    Platform.sendToApp router msg
+
+                Hidden ->
+                    Task.succeed ()
+
+        OnHidden msg ->
+            case visibility of
+                Hidden ->
+                    Platform.sendToApp router msg
+
+                Visible ->
+                    Task.succeed ()
+
+
+
+-- HELPERS
+
+
+{-| Parse a visibility state string from the browser API into the Visibility type.
+Returns Visible for any unrecognized string (defensive default).
+-}
+parseVisibility : String -> Visibility
+parseVisibility stateStr =
+    case stateStr of
+        "hidden" ->
+            Hidden
+
+        _ ->
+            Visible
+
+
+{-| Convert a Visibility value to its string representation.
+Useful for display and debugging.
+-}
+visibilityToString : Visibility -> String
+visibilityToString v =
+    case v of
+        Visible ->
+            "visible"
+
+        Hidden ->
+            "hidden"
+
+
+{-| Parse a string into a Visibility value.
+Returns Nothing for unrecognized strings.
+-}
+visibilityFromString : String -> Maybe Visibility
+visibilityFromString str =
+    case str of
+        "visible" ->
+            Just Visible
+
+        "hidden" ->
+            Just Hidden
+
+        _ ->
+            Nothing

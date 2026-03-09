@@ -1,0 +1,290 @@
+module Test.PageVisibility exposing (main, tests)
+
+import Basics exposing (..)
+import Expect
+import Test exposing (..)
+import PageVisibility exposing (Visibility(..))
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "PageVisibility"
+        [ visibilityTypeTests
+        , visibilityToStringTests
+        , visibilityFromStringTests
+        , subMapTests
+        , cmdMapTests
+        , onChangeTests
+        , onVisibleTests
+        , onHiddenTests
+        , parseRoundtripTests
+        ]
+
+
+visibilityTypeTests : Test
+visibilityTypeTests =
+    describe "Visibility type"
+        [ test "Visible converts to visible string" <|
+            \() ->
+                PageVisibility.visibilityToString Visible
+                    |> Expect.equal "visible"
+        , test "Hidden converts to hidden string" <|
+            \() ->
+                PageVisibility.visibilityToString Hidden
+                    |> Expect.equal "hidden"
+        , test "Visible and Hidden produce different strings" <|
+            \() ->
+                let
+                    v =
+                        PageVisibility.visibilityToString Visible
+
+                    h =
+                        PageVisibility.visibilityToString Hidden
+                in
+                Expect.notEqual v h
+        , test "Visible equals Visible" <|
+            \() ->
+                Expect.equal Visible Visible
+        , test "Hidden equals Hidden" <|
+            \() ->
+                Expect.equal Hidden Hidden
+        , test "Visible not equal Hidden" <|
+            \() ->
+                Expect.notEqual Visible Hidden
+        ]
+
+
+visibilityToStringTests : Test
+visibilityToStringTests =
+    describe "visibilityToString"
+        [ test "Visible becomes visible" <|
+            \() ->
+                PageVisibility.visibilityToString Visible
+                    |> Expect.equal "visible"
+        , test "Hidden becomes hidden" <|
+            \() ->
+                PageVisibility.visibilityToString Hidden
+                    |> Expect.equal "hidden"
+        ]
+
+
+visibilityFromStringTests : Test
+visibilityFromStringTests =
+    describe "visibilityFromString"
+        [ test "visible string becomes Just Visible" <|
+            \() ->
+                PageVisibility.visibilityFromString "visible"
+                    |> Expect.equal (Just Visible)
+        , test "hidden string becomes Just Hidden" <|
+            \() ->
+                PageVisibility.visibilityFromString "hidden"
+                    |> Expect.equal (Just Hidden)
+        , test "unknown string becomes Nothing" <|
+            \() ->
+                PageVisibility.visibilityFromString "prerender"
+                    |> Expect.equal Nothing
+        , test "empty string becomes Nothing" <|
+            \() ->
+                PageVisibility.visibilityFromString ""
+                    |> Expect.equal Nothing
+        , test "capitalized string becomes Nothing" <|
+            \() ->
+                PageVisibility.visibilityFromString "Visible"
+                    |> Expect.equal Nothing
+        , test "arbitrary string becomes Nothing" <|
+            \() ->
+                PageVisibility.visibilityFromString "foobar"
+                    |> Expect.equal Nothing
+        ]
+
+
+subMapTests : Test
+subMapTests =
+    describe "subMap"
+        [ test "maps OnChange tagger" <|
+            \() ->
+                let
+                    original =
+                        PageVisibility.OnChange PageVisibility.visibilityToString
+
+                    mapped =
+                        PageVisibility.subMap String.toUpper original
+                in
+                case mapped of
+                    PageVisibility.OnChange tagger ->
+                        Expect.equal "VISIBLE" (tagger Visible)
+
+                    _ ->
+                        Expect.fail "Expected OnChange"
+        , test "maps OnChange tagger with Hidden" <|
+            \() ->
+                let
+                    original =
+                        PageVisibility.OnChange PageVisibility.visibilityToString
+
+                    mapped =
+                        PageVisibility.subMap String.toUpper original
+                in
+                case mapped of
+                    PageVisibility.OnChange tagger ->
+                        Expect.equal "HIDDEN" (tagger Hidden)
+
+                    _ ->
+                        Expect.fail "Expected OnChange"
+        , test "maps OnVisible message" <|
+            \() ->
+                let
+                    original =
+                        PageVisibility.OnVisible "hello"
+
+                    mapped =
+                        PageVisibility.subMap String.toUpper original
+                in
+                case mapped of
+                    PageVisibility.OnVisible msg ->
+                        Expect.equal "HELLO" msg
+
+                    _ ->
+                        Expect.fail "Expected OnVisible"
+        , test "maps OnHidden message" <|
+            \() ->
+                let
+                    original =
+                        PageVisibility.OnHidden "goodbye"
+
+                    mapped =
+                        PageVisibility.subMap String.toUpper original
+                in
+                case mapped of
+                    PageVisibility.OnHidden msg ->
+                        Expect.equal "GOODBYE" msg
+
+                    _ ->
+                        Expect.fail "Expected OnHidden"
+        , test "preserves OnChange variant type" <|
+            \() ->
+                let
+                    original =
+                        PageVisibility.OnChange PageVisibility.visibilityToString
+
+                    mapped =
+                        PageVisibility.subMap String.length original
+                in
+                case mapped of
+                    PageVisibility.OnChange tagger ->
+                        Expect.equal 7 (tagger Visible)
+
+                    _ ->
+                        Expect.fail "Expected OnChange"
+        ]
+
+
+cmdMapTests : Test
+cmdMapTests =
+    describe "cmdMap"
+        [ test "maps NoOp to NoOp" <|
+            \() ->
+                case PageVisibility.cmdMap String.toUpper PageVisibility.NoOp of
+                    PageVisibility.NoOp ->
+                        Expect.pass
+        , test "maps NoOp with different function" <|
+            \() ->
+                case PageVisibility.cmdMap String.length PageVisibility.NoOp of
+                    PageVisibility.NoOp ->
+                        Expect.pass
+        ]
+
+
+onChangeTests : Test
+onChangeTests =
+    describe "onChange"
+        [ test "OnChange tagger receives Visible" <|
+            \() ->
+                let
+                    tagger v =
+                        PageVisibility.visibilityToString v
+                in
+                Expect.equal "visible" (tagger Visible)
+        , test "OnChange tagger receives Hidden" <|
+            \() ->
+                let
+                    tagger v =
+                        PageVisibility.visibilityToString v
+                in
+                Expect.equal "hidden" (tagger Hidden)
+        , test "OnChange wraps tagger in sub" <|
+            \() ->
+                let
+                    sub =
+                        PageVisibility.OnChange PageVisibility.visibilityToString
+                in
+                case sub of
+                    PageVisibility.OnChange tagger ->
+                        Expect.equal "visible" (tagger Visible)
+
+                    _ ->
+                        Expect.fail "Expected OnChange"
+        ]
+
+
+onVisibleTests : Test
+onVisibleTests =
+    describe "onVisible"
+        [ test "OnVisible holds the message" <|
+            \() ->
+                case PageVisibility.OnVisible 42 of
+                    PageVisibility.OnVisible msg ->
+                        Expect.equal 42 msg
+
+                    _ ->
+                        Expect.fail "Expected OnVisible"
+        , test "OnVisible with string message" <|
+            \() ->
+                case PageVisibility.OnVisible "resume" of
+                    PageVisibility.OnVisible msg ->
+                        Expect.equal "resume" msg
+
+                    _ ->
+                        Expect.fail "Expected OnVisible"
+        ]
+
+
+onHiddenTests : Test
+onHiddenTests =
+    describe "onHidden"
+        [ test "OnHidden holds the message" <|
+            \() ->
+                case PageVisibility.OnHidden 99 of
+                    PageVisibility.OnHidden msg ->
+                        Expect.equal 99 msg
+
+                    _ ->
+                        Expect.fail "Expected OnHidden"
+        , test "OnHidden with string message" <|
+            \() ->
+                case PageVisibility.OnHidden "pause" of
+                    PageVisibility.OnHidden msg ->
+                        Expect.equal "pause" msg
+
+                    _ ->
+                        Expect.fail "Expected OnHidden"
+        ]
+
+
+parseRoundtripTests : Test
+parseRoundtripTests =
+    describe "parse roundtrip"
+        [ test "Visible roundtrips through string" <|
+            \() ->
+                PageVisibility.visibilityFromString (PageVisibility.visibilityToString Visible)
+                    |> Expect.equal (Just Visible)
+        , test "Hidden roundtrips through string" <|
+            \() ->
+                PageVisibility.visibilityFromString (PageVisibility.visibilityToString Hidden)
+                    |> Expect.equal (Just Hidden)
+        ]
